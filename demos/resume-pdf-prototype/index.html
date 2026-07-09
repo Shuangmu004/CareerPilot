@@ -1,0 +1,644 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CareerPilot Resume PDF Prototype</title>
+  <style>
+    :root {
+      --bg: #edf1f5;
+      --panel: #ffffff;
+      --ink: #17202a;
+      --muted: #687484;
+      --line: #d9e0e8;
+      --accent: #146c94;
+      --accent-2: #b94725;
+      --paper: #ffffff;
+      --paper-ink: #15191f;
+      --paper-muted: #586372;
+      --paper-line: #d7dde5;
+      --sidebar: #f1f5f8;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--bg);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      letter-spacing: 0;
+    }
+
+    button,
+    input,
+    textarea,
+    select {
+      font: inherit;
+    }
+
+    .app {
+      display: grid;
+      grid-template-columns: minmax(320px, 410px) 1fr;
+      min-height: 100vh;
+    }
+
+    .editor {
+      background: var(--panel);
+      border-right: 1px solid var(--line);
+      padding: 18px;
+      overflow: auto;
+    }
+
+    .editor-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .editor-header h1 {
+      margin: 0 0 4px;
+      font-size: 18px;
+      line-height: 1.25;
+    }
+
+    .editor-header p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    .print-button {
+      flex: 0 0 auto;
+      border: 0;
+      background: var(--accent);
+      color: #fff;
+      border-radius: 6px;
+      padding: 9px 12px;
+      cursor: pointer;
+      font-weight: 650;
+      font-size: 13px;
+    }
+
+    .section {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 14px;
+      margin-bottom: 12px;
+      background: #fff;
+    }
+
+    .section h2 {
+      margin: 0 0 12px;
+      font-size: 13px;
+      text-transform: uppercase;
+      color: #334155;
+    }
+
+    .field {
+      display: grid;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    .field:last-child {
+      margin-bottom: 0;
+    }
+
+    label {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 650;
+    }
+
+    input,
+    textarea,
+    select {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      color: var(--ink);
+      background: #fbfcfe;
+      padding: 8px 9px;
+      outline: none;
+    }
+
+    textarea {
+      min-height: 82px;
+      resize: vertical;
+      line-height: 1.45;
+    }
+
+    input:focus,
+    textarea:focus,
+    select:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(20, 108, 148, 0.12);
+    }
+
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .preview-shell {
+      padding: 28px;
+      overflow: auto;
+    }
+
+    .preview-topbar {
+      max-width: 900px;
+      margin: 0 auto 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .page-warning {
+      color: var(--accent-2);
+      font-weight: 650;
+    }
+
+    .paper {
+      width: 210mm;
+      min-height: 297mm;
+      margin: 0 auto;
+      background: var(--paper);
+      color: var(--paper-ink);
+      box-shadow: 0 18px 50px rgba(21, 31, 44, 0.18);
+      display: grid;
+      grid-template-columns: 66mm 1fr;
+    }
+
+    .resume-side {
+      background: var(--sidebar);
+      padding: 13mm 9mm 13mm 11mm;
+      border-right: 1px solid var(--paper-line);
+    }
+
+    .resume-main {
+      padding: 13mm 13mm 13mm 11mm;
+    }
+
+    .avatar {
+      width: 25mm;
+      height: 25mm;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--accent);
+      color: #fff;
+      font-size: 20px;
+      font-weight: 800;
+      margin-bottom: 8mm;
+    }
+
+    .name {
+      margin: 0;
+      font-size: 25px;
+      line-height: 1.12;
+      color: #0f172a;
+    }
+
+    .role {
+      margin: 5px 0 0;
+      font-size: 13px;
+      color: var(--accent);
+      font-weight: 750;
+    }
+
+    .contact {
+      display: grid;
+      gap: 7px;
+      margin-top: 9mm;
+      font-size: 11px;
+      line-height: 1.35;
+      color: var(--paper-muted);
+      word-break: break-word;
+    }
+
+    .side-block,
+    .main-block {
+      margin-top: 9mm;
+    }
+
+    .side-title,
+    .main-title {
+      margin: 0 0 4mm;
+      color: #111827;
+      font-size: 12px;
+      line-height: 1;
+      text-transform: uppercase;
+      letter-spacing: 0;
+      border-bottom: 1px solid var(--paper-line);
+      padding-bottom: 2mm;
+    }
+
+    .skill-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      padding: 0;
+      margin: 0;
+      list-style: none;
+    }
+
+    .skill-list li {
+      border: 1px solid #cbd5df;
+      border-radius: 4px;
+      padding: 3px 5px;
+      font-size: 10px;
+      color: #344054;
+      background: #fff;
+    }
+
+    .edu-item,
+    .lang-item {
+      font-size: 11px;
+      line-height: 1.45;
+      margin-bottom: 4mm;
+      color: var(--paper-muted);
+    }
+
+    .edu-item strong,
+    .lang-item strong {
+      display: block;
+      color: #1f2937;
+      font-size: 11px;
+      margin-bottom: 1mm;
+    }
+
+    .summary {
+      margin: 7mm 0 0;
+      color: var(--paper-muted);
+      font-size: 12px;
+      line-height: 1.72;
+    }
+
+    .item {
+      break-inside: avoid;
+      margin-bottom: 7mm;
+    }
+
+    .item-head {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 10px;
+      align-items: baseline;
+      margin-bottom: 2mm;
+    }
+
+    .item-title {
+      margin: 0;
+      color: #111827;
+      font-size: 14px;
+      line-height: 1.3;
+    }
+
+    .item-subtitle {
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .item-date {
+      color: var(--paper-muted);
+      font-size: 10px;
+      white-space: nowrap;
+    }
+
+    .bullets {
+      margin: 0;
+      padding-left: 16px;
+      color: var(--paper-muted);
+      font-size: 11.5px;
+      line-height: 1.62;
+    }
+
+    .bullets li {
+      margin-bottom: 1.5mm;
+    }
+
+    .metric {
+      color: #101828;
+      font-weight: 700;
+    }
+
+    .density-compact .resume-side,
+    .density-compact .resume-main {
+      padding-top: 10mm;
+      padding-bottom: 10mm;
+    }
+
+    .density-compact .side-block,
+    .density-compact .main-block {
+      margin-top: 6mm;
+    }
+
+    .density-compact .item {
+      margin-bottom: 5mm;
+    }
+
+    .density-compact .summary,
+    .density-compact .bullets {
+      line-height: 1.48;
+    }
+
+    @media (max-width: 1100px) {
+      .app {
+        grid-template-columns: 1fr;
+      }
+
+      .editor {
+        border-right: 0;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .paper {
+        transform: scale(0.72);
+        transform-origin: top center;
+        margin-bottom: -82mm;
+      }
+    }
+
+    @page {
+      size: A4;
+      margin: 0;
+    }
+
+    @media print {
+      body {
+        background: #fff;
+      }
+
+      .editor,
+      .preview-topbar {
+        display: none;
+      }
+
+      .app {
+        display: block;
+        min-height: 0;
+      }
+
+      .preview-shell {
+        padding: 0;
+        overflow: visible;
+      }
+
+      .paper {
+        width: 210mm;
+        min-height: 297mm;
+        margin: 0;
+        box-shadow: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <aside class="editor">
+      <div class="editor-header">
+        <div>
+          <h1>可视化简历编辑</h1>
+          <p>左侧改内容，右侧实时看 A4 简历效果。导出 PDF 使用同一套页面样式。</p>
+        </div>
+        <button class="print-button" type="button" onclick="window.print()">导出 PDF</button>
+      </div>
+
+      <section class="section">
+        <h2>基础信息</h2>
+        <div class="row">
+          <div class="field">
+            <label for="name">姓名</label>
+            <input id="name" data-bind="name" value="林知远">
+          </div>
+          <div class="field">
+            <label for="role">目标岗位</label>
+            <input id="role" data-bind="role" value="AI 应用全栈开发工程师">
+          </div>
+        </div>
+        <div class="field">
+          <label for="contact">联系方式</label>
+          <textarea id="contact" data-bind="contact">lin@example.com
+138 0000 0000
+上海 | GitHub: github.com/linzy</textarea>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>简历摘要</h2>
+        <div class="field">
+          <label for="summary">针对岗位优化后的摘要</label>
+          <textarea id="summary" data-bind="summary">具备前后端 Web 开发与 AI 应用落地经验，熟悉 React、TypeScript、Node.js 与 PostgreSQL。能够将大模型能力拆解为可控的产品流程，包括简历结构化、岗位匹配、内容改写、版本管理与 PDF 生成。重视工程质量、可维护性和真实用户工作流。</textarea>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>经历亮点</h2>
+        <div class="field">
+          <label for="job1">项目一</label>
+          <textarea id="job1" data-bind="job1">设计并实现 AI 求职工作台，支持岗位 JD 解析、简历匹配度评分、AI 改写建议和多版本简历管理。
+将简历内容抽象为结构化 JSON，分离内容生成与版式渲染，使同一份数据可复用到不同 PDF 模板。
+构建 A4 实时预览与服务端 PDF 导出流程，保证 Web 预览与最终文件视觉一致。</textarea>
+        </div>
+        <div class="field">
+          <label for="job2">项目二</label>
+          <textarea id="job2" data-bind="job2">开发 Prompt 版本对比模块，记录不同模型输出、成本、延迟和人工反馈，用于持续优化 AI 生成质量。
+实现文件上传、文本抽取、异步任务状态追踪和结果持久化，提升长流程操作的稳定性。</textarea>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>样式</h2>
+        <div class="row">
+          <div class="field">
+            <label for="density">密度</label>
+            <select id="density">
+              <option value="">标准</option>
+              <option value="density-compact">紧凑</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="accent">强调色</label>
+            <select id="accent">
+              <option value="#146c94">蓝绿</option>
+              <option value="#7a3e9d">紫色</option>
+              <option value="#9b4d22">棕橙</option>
+              <option value="#276749">绿色</option>
+            </select>
+          </div>
+        </div>
+      </section>
+    </aside>
+
+    <section class="preview-shell">
+      <div class="preview-topbar">
+        <span>A4 预览，210mm x 297mm</span>
+        <span id="pageStatus">内容高度检测中...</span>
+      </div>
+
+      <article class="paper" id="paper">
+        <aside class="resume-side">
+          <div class="avatar" id="avatar">林</div>
+          <h1 class="name" data-out="name">林知远</h1>
+          <p class="role" data-out="role">AI 应用全栈开发工程师</p>
+
+          <div class="contact" data-out-lines="contact"></div>
+
+          <section class="side-block">
+            <h2 class="side-title">Skills</h2>
+            <ul class="skill-list">
+              <li>React</li>
+              <li>TypeScript</li>
+              <li>Node.js</li>
+              <li>PostgreSQL</li>
+              <li>LLM App</li>
+              <li>PDF Render</li>
+              <li>Prompt Design</li>
+            </ul>
+          </section>
+
+          <section class="side-block">
+            <h2 class="side-title">Education</h2>
+            <div class="edu-item">
+              <strong>软件工程 本科</strong>
+              某某大学<br>2021.09 - 2025.06
+            </div>
+          </section>
+
+          <section class="side-block">
+            <h2 class="side-title">Languages</h2>
+            <div class="lang-item">
+              <strong>中文</strong>
+              母语
+            </div>
+            <div class="lang-item">
+              <strong>English</strong>
+              技术文档阅读与工程沟通
+            </div>
+          </section>
+        </aside>
+
+        <section class="resume-main">
+          <h2 class="main-title">Profile</h2>
+          <p class="summary" data-out="summary"></p>
+
+          <section class="main-block">
+            <h2 class="main-title">Selected Projects</h2>
+
+            <article class="item">
+              <div class="item-head">
+                <h3 class="item-title">CareerPilot <span class="item-subtitle">AI 求职工作台</span></h3>
+                <span class="item-date">2026.03 - 2026.06</span>
+              </div>
+              <ul class="bullets" data-out-bullets="job1"></ul>
+            </article>
+
+            <article class="item">
+              <div class="item-head">
+                <h3 class="item-title">PromptOps <span class="item-subtitle">AI 输出质量管理</span></h3>
+                <span class="item-date">2025.11 - 2026.02</span>
+              </div>
+              <ul class="bullets" data-out-bullets="job2"></ul>
+            </article>
+          </section>
+
+          <section class="main-block">
+            <h2 class="main-title">Experience</h2>
+            <article class="item">
+              <div class="item-head">
+                <h3 class="item-title">前端开发实习生 <span class="item-subtitle">某科技公司</span></h3>
+                <span class="item-date">2025.06 - 2025.09</span>
+              </div>
+              <ul class="bullets">
+                <li>负责后台管理系统的列表、表单和权限页面开发，沉淀可复用组件并完善异常状态展示。</li>
+                <li>参与接口联调和性能优化，将核心页面首屏渲染时间降低 <span class="metric">32%</span>。</li>
+              </ul>
+            </article>
+          </section>
+        </section>
+      </article>
+    </section>
+  </main>
+
+  <script>
+    const bindings = Array.from(document.querySelectorAll("[data-bind]"));
+    const paper = document.getElementById("paper");
+    const pageStatus = document.getElementById("pageStatus");
+    const avatar = document.getElementById("avatar");
+    const density = document.getElementById("density");
+    const accent = document.getElementById("accent");
+
+    function textToLines(value) {
+      return value
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+    }
+
+    function render() {
+      for (const input of bindings) {
+        const key = input.dataset.bind;
+        const value = input.value.trim();
+
+        document.querySelectorAll(`[data-out="${key}"]`).forEach((node) => {
+          node.textContent = value;
+        });
+
+        document.querySelectorAll(`[data-out-lines="${key}"]`).forEach((node) => {
+          node.innerHTML = "";
+          for (const line of textToLines(value)) {
+            const div = document.createElement("div");
+            div.textContent = line;
+            node.appendChild(div);
+          }
+        });
+
+        document.querySelectorAll(`[data-out-bullets="${key}"]`).forEach((node) => {
+          node.innerHTML = "";
+          for (const line of textToLines(value)) {
+            const li = document.createElement("li");
+            li.textContent = line;
+            node.appendChild(li);
+          }
+        });
+      }
+
+      avatar.textContent = (document.getElementById("name").value.trim()[0] || "简").toUpperCase();
+      paper.className = `paper ${density.value}`.trim();
+      document.documentElement.style.setProperty("--accent", accent.value);
+
+      requestAnimationFrame(updatePageStatus);
+    }
+
+    function updatePageStatus() {
+      const a4HeightPx = 297 * 96 / 25.4;
+      const ratio = paper.scrollHeight / a4HeightPx;
+      if (ratio > 1.02) {
+        pageStatus.textContent = `超过一页：约 ${ratio.toFixed(2)} 页`;
+        pageStatus.className = "page-warning";
+      } else {
+        pageStatus.textContent = `一页内：约 ${ratio.toFixed(2)} 页`;
+        pageStatus.className = "";
+      }
+    }
+
+    for (const input of bindings) {
+      input.addEventListener("input", render);
+    }
+
+    density.addEventListener("change", render);
+    accent.addEventListener("change", render);
+    window.addEventListener("resize", updatePageStatus);
+    render();
+  </script>
+</body>
+</html>
