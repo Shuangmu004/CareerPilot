@@ -1,4 +1,5 @@
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timezone
 import hashlib
 import json
@@ -208,6 +209,89 @@ class CareerPilotService:
         digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         return f"careerpilot:ai:{workflow_type}:{digest}"
 
+    def build_ai_artifact_cache_key(
+        self,
+        artifact_type: str,
+        schema_version: str,
+        input_versions: Dict[str, str],
+        provider_tier: str = "fast",
+        params: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        route = self.select_ai_model_route(provider_tier)
+        payload = {
+            "artifact_type": artifact_type,
+            "schema_version": schema_version,
+            "input_versions": input_versions,
+            "provider_tier": route["tier"],
+            "provider": route["provider"],
+            "model": route["model"],
+            "params": params or {},
+        }
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        return f"careerpilot:ai-artifact:{artifact_type}:{digest}"
+
+    def get_cached_ai_artifact(self, key: str, schema_version: str) -> Optional[Any]:
+        cached = self._cache_get(key)
+        if cached is None:
+            return None
+        if cached.get("schema_version") != schema_version:
+            self._last_cache_status = "schema-mismatch"
+            return None
+        return cached.get("output")
+
+    def set_cached_ai_artifact(self, key: str, schema_version: str, output: Any) -> None:
+        self._cache_set(
+            key,
+            {
+                "schema_version": schema_version,
+                "provider": self.ai_config.provider,
+                "model": self.ai_config.model,
+                "output": output,
+                "created_at": datetime.utcnow().isoformat(),
+            },
+        )
+
+    def select_ai_model_route(self, step_type: str) -> Dict[str, Any]:
+        normalized = step_type.replace("_", "-").lower()
+        deterministic_steps = {"deterministic", "local", "filter", "filtering", "sort", "sorting", "count", "format", "formatting", "select", "selection"}
+        fast_steps = {"fast", "summary", "summarize", "tag", "tags", "tagging", "classification", "classify", "rewrite-light"}
+        if normalized in deterministic_steps:
+            return {"tier": "deterministic", "provider_call": False, "provider": None, "model": None}
+        if normalized in fast_steps:
+            tier = "fast"
+        else:
+            tier = "full"
+        return {"tier": tier, "provider_call": True, "provider": self.ai_config.provider, "model": self.ai_config.model}
+
+    def prepare_context_fragments(self, fragments: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+        if not fragments:
+            return {"fragments": {}, "missing": {}, "metadata": {"included": []}}
+        resolved: Dict[str, Any] = {}
+        missing: Dict[str, Dict[str, Any]] = {}
+        started = time.perf_counter()
+        with ThreadPoolExecutor(max_workers=max(1, len(fragments))) as executor:
+            futures = {
+                executor.submit(spec["builder"]): (name, bool(spec.get("required", True)))
+                for name, spec in fragments.items()
+            }
+            for future in as_completed(futures):
+                name, required = futures[future]
+                try:
+                    resolved[name] = future.result()
+                except Exception as exc:
+                    if required:
+                        raise RuntimeError(f"required context fragment failed: {name}") from exc
+                    missing[name] = {"required": False, "error": str(exc)}
+        return {
+            "fragments": resolved,
+            "missing": missing,
+            "metadata": {
+                "included": sorted(resolved),
+                "missing": sorted(missing),
+                "elapsed_ms": int((time.perf_counter() - started) * 1000),
+            },
+        }
+
     def _cache_get(self, key: str) -> Optional[Dict[str, Any]]:
         try:
             value = self.ai_cache.get_json(key)
@@ -323,11 +407,18 @@ class CareerPilotService:
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     def create_ai_task(self, payload: AiTaskCreateIn) -> AiTaskCreateResponse:
+        started = time.perf_counter()
         state = self.store.load()
         key = self._task_idempotency_key(payload)
         for task in state.ai_tasks:
             if task.idempotency_key == key and task.status in {AiTaskStatus.queued, AiTaskStatus.running}:
                 return AiTaskCreateResponse(task_id=task.id, status=task.status, deduped=True)
+        acknowledged_ms = int((time.perf_counter() - started) * 1000)
+        latency = {
+            "stages": {"acknowledged_ms": acknowledged_ms},
+            "first_event_ms": acknowledged_ms,
+            "started_at": datetime.utcnow().isoformat(),
+        }
         task = AiTask(
             task_type=payload.task_type,
             status=AiTaskStatus.queued,
@@ -339,11 +430,21 @@ class CareerPilotService:
             provider=payload.provider or self.ai_config.provider,
             model=payload.model or self.ai_config.model,
             schema_version=payload.schema_version,
+            latency=latency,
         )
         state.ai_tasks.append(task)
         self.store.save(state)
         self.task_runtime.enqueue_task(task.id)
-        self._append_task_event(task.id, "task", AiTaskStatus.queued, "任务已进入 AI 队列。", stage="queued", progress=0)
+        self._append_task_event(
+            task.id,
+            "task",
+            AiTaskStatus.queued,
+            "AI task acknowledged and queued.",
+            stage=AiRunStage.acknowledged.value,
+            progress=0,
+            latency_ms=acknowledged_ms,
+            metadata={"latency": latency},
+        )
         return AiTaskCreateResponse(task_id=task.id, status=task.status, deduped=False)
 
     def list_ai_tasks(self) -> List[AiTask]:
@@ -364,7 +465,7 @@ class CareerPilotService:
             return False
         if task.status in {AiTaskStatus.queued, AiTaskStatus.running}:
             self.cancel_ai_task(task_id)
-        self.task_runtime.ack_task(task_id)
+        self._ack_task_runtime(task_id)
         return self.store.delete_item("ai_tasks", task_id)
 
     def update_ai_task(self, task_id: str, **updates: Any) -> Optional[AiTask]:
@@ -373,6 +474,48 @@ class CareerPilotService:
 
         return self.store.update_item("ai_tasks", task_id, update)
 
+    def record_ai_task_stage(
+        self,
+        task_id: str,
+        stage: str,
+        message: str = "",
+        progress: Optional[int] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Optional[AiTask]:
+        task = self.get_ai_task(task_id)
+        if not task:
+            return None
+        latency = dict(task.latency or {})
+        stages = dict(latency.get("stages") or {})
+        started_at = latency.get("started_at")
+        started = task.created_at
+        if started_at:
+            try:
+                started = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
+                if started.tzinfo is not None:
+                    started = started.astimezone(timezone.utc).replace(tzinfo=None)
+            except ValueError:
+                started = task.created_at
+        elapsed_ms = max(int((datetime.utcnow() - started).total_seconds() * 1000), 0)
+        stages[f"{stage}_ms"] = elapsed_ms
+        if stage in {AiRunStage.completed.value, AiTaskStatus.succeeded.value}:
+            stages["total_completion_ms"] = elapsed_ms
+        latency["stages"] = stages
+        latency.setdefault("first_event_ms", elapsed_ms)
+        updated = self.update_ai_task(task_id, latency=latency)
+        event_metadata = {**(metadata or {}), "latency": latency}
+        self._append_task_event(
+            task_id,
+            "task",
+            updated.status if updated else task.status,
+            message or stage,
+            stage=stage,
+            progress=progress,
+            latency_ms=elapsed_ms,
+            metadata=event_metadata,
+        )
+        return updated
+
     def cancel_ai_task(self, task_id: str) -> Optional[AiTask]:
         task = self.get_ai_task(task_id)
         if not task:
@@ -380,9 +523,16 @@ class CareerPilotService:
         if task.status in {AiTaskStatus.succeeded, AiTaskStatus.failed, AiTaskStatus.cancelled}:
             return task
         updated = self.update_ai_task(task_id, status=AiTaskStatus.cancelled, finished_at=datetime.utcnow(), error_message="用户已取消")
-        self.task_runtime.ack_task(task_id)
+        self._ack_task_runtime(task_id)
         self._append_task_event(task_id, "task", AiTaskStatus.cancelled, "任务已取消。", stage="cancelled", progress=100)
         return updated
+
+    def _ack_task_runtime(self, task_id: str) -> None:
+        try:
+            self.task_runtime.ack_task(task_id)
+        except Exception as exc:
+            if hasattr(self.task_runtime, "last_error"):
+                self.task_runtime.last_error = exc.__class__.__name__
 
     def retry_ai_task(self, task_id: str) -> Optional[AiTaskRetryResponse]:
         task = self.get_ai_task(task_id)
@@ -447,6 +597,8 @@ class CareerPilotService:
         stage: str = "",
         delta: Optional[str] = None,
         progress: Optional[int] = None,
+        latency_ms: Optional[int] = None,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> str:
         payload: Dict[str, Any] = {
             "task_id": task_id,
@@ -461,7 +613,16 @@ class CareerPilotService:
             payload["delta"] = delta
         if progress is not None:
             payload["progress"] = progress
-        return self.task_runtime.append_task_event(task_id, payload)
+        if latency_ms is not None:
+            payload["latency_ms"] = latency_ms
+        if metadata:
+            payload["metadata"] = metadata
+        try:
+            return self.task_runtime.append_task_event(task_id, payload)
+        except Exception as exc:
+            if hasattr(self.task_runtime, "last_error"):
+                self.task_runtime.last_error = exc.__class__.__name__
+            return ""
 
     def stream_ai_task_events(
         self,

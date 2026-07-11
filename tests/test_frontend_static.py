@@ -20,6 +20,27 @@ def test_frontend_contains_required_views():
     assert "updateSuggestion" in source
 
 
+def test_frontend_contains_profile_workspace_for_personal_assets():
+    source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+    css = (ROOT / "frontend" / "src" / "styles.css").read_text(encoding="utf-8")
+
+    assert '{ id: "Profile"' in source
+    assert '"#profile": "Profile"' in source
+    assert 'page: "Profile"' in source
+    assert 'active === "Profile"' in source
+    assert "function Profile(" in source
+    assert "profile-workspace" in source
+    assert "profile-tabs" in source
+    assert "profile-list" in source
+    assert "buildWorkflowActions({ jobs, matchReports, versions, applications" in source
+    assert "onOpenPage(\"Resume Studio\")" in source
+    assert "onOpenPage(\"Jobs\")" in source
+    assert "onOpenPage(\"Applications\")" in source
+    assert ".profile-workspace" in css
+    assert ".profile-tabs" in css
+    assert ".profile-list" in css
+
+
 def test_settings_does_not_present_json_as_runtime_storage_fallback():
     source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
 
@@ -64,32 +85,33 @@ def test_scrollbars_match_immersive_theme():
     assert "rgba(72, 213, 200" in css
 
 
-def test_frontend_has_ai_task_tray_resume_and_typewriter_support():
+def test_frontend_has_background_ai_activity_resume_and_typewriter_support():
     source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
     css = (ROOT / "frontend" / "src" / "styles.css").read_text(encoding="utf-8")
 
-    assert "TaskTray" in source
+    assert "ActivityStatus" in source
     assert "activeTasks" in source
     assert "careerpilot.activeTaskIds" in source
     assert "EventSource" in source
     assert "lastEventId" in source
     assert "typewriterQueue" in source
     assert "typewriter-text" in source
-    assert "task-tray" in css
-    assert "task-card" in css
+    assert "activity-status" in css
+    assert "activity-popover" in css
+    assert "<TaskTray" not in source
 
 
-def test_frontend_ai_task_tray_uses_stable_stage_copy():
+def test_frontend_ai_activity_status_uses_stable_stage_copy():
     source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
 
     assert "function formatTaskStage" in source
     assert "formatTaskStage(task, workerOnline)" in source
     assert "workerOnline={Boolean(configHealth?.ai_runtime?.tasks?.worker?.online)}" in source
     assert "workerOnline={Boolean(configHealth?.ai_runtime?.tasks?.worker?.heartbeat_at)}" not in source
-    assert "function TaskTray({ tasks, typewriterText, workerOnline" in source
+    assert "function ActivityStatus({ tasks, typewriterText, workerOnline" in source
     assert "等待 AI worker" in source
     assert "if (task.status === \"queued\" && !workerOnline) return \"等待 AI worker\";" in source
-    assert "if (task.status === \"queued\") return \"排队中\";" in source
+    assert "if (task.status === \"queued\") return \"后台准备中\";" in source
     assert '"queued": "AI 正在思考"' not in source
     assert "等待 worker" not in source
     assert "stage: task.stage || existing?.stage" in source
@@ -104,33 +126,31 @@ def test_frontend_ai_task_tray_uses_stable_stage_copy():
     assert "reconnecting: !navigator.onLine" in source
 
 
-def test_frontend_ai_task_tray_is_persistent_draggable_and_deletable():
+def test_frontend_ai_activity_status_is_compact_and_deletable():
     source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
     css = (ROOT / "frontend" / "src" / "styles.css").read_text(encoding="utf-8")
 
-    assert "TASK_TRAY_POSITION_KEY" in source
-    assert "careerpilot.taskTrayPosition" in source
-    assert "DEFAULT_TASK_TRAY_POSITION" in source
-    assert "onMouseDown={startDrag}" in source
-    assert "onResetPosition" in source
-    assert "onMove={setTaskTrayPosition}" in source
+    assert "TASK_TRAY_POSITION_KEY" not in source
+    assert "careerpilot.taskTrayPosition" not in source
+    assert "DEFAULT_TASK_TRAY_POSITION" not in source
+    assert "<TaskTray" not in source
     assert "onDismiss={async (task)" in source
     assert "/ai-tasks/${task.id}" in source
     assert 'method: "DELETE"' in source
     assert "暂无 AI 任务" in source
-    assert "return null" not in source.split("function TaskTray", 1)[1].split("function taskTargetTab", 1)[0]
-    assert "task-empty" in css
-    assert "cursor: move" in css
+    assert "return null" not in source.split("function ActivityStatus", 1)[1].split("function taskTargetTab", 1)[0]
+    assert "activity-empty" in css
+    assert ".activity-status summary" in css
 
 
-def test_frontend_ai_task_submission_shows_optimistic_tray_entry():
+def test_frontend_ai_task_submission_shows_optimistic_activity_entry():
     source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
     submit_body = source.split("async function submitAiTask(payload)", 1)[1].split("async function handleViewTaskResult", 1)[0]
     stream_effect = source.split("const sources = activeTasks", 1)[1].split("function handleTaskEvent", 1)[0]
 
     assert "optimisticId" in submit_body
     assert "client_pending: true" in submit_body
-    assert "任务正在提交到队列。" in submit_body
+    assert "正在提交生成请求。" in submit_body
     assert "setActiveTasks((current) => [optimisticTask, ...current].slice(0, 8))" in submit_body
     assert "refreshTask(response.task_id);" in submit_body
     assert "await refreshTask(response.task_id)" not in submit_body
@@ -170,13 +190,14 @@ def test_frontend_ai_task_result_action_scrolls_to_target_section():
     assert 'id="interview-prep-result"' in source
 
 
-def test_frontend_completed_ai_task_has_done_action_and_result_navigation():
+def test_frontend_completed_ai_activity_has_done_action_and_result_navigation():
     source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
-    task_tray_body = source.split("function TaskTray", 1)[1].split("function taskTargetTab", 1)[0]
+    activity_body = source.split("function ActivityStatus", 1)[1].split("function taskTargetTab", 1)[0]
+    task_tray_body = activity_body
 
     assert "task.status === \"succeeded\" && <button className=\"secondary small\" onClick={() => onViewResult(task)}>查看结果</button>" in task_tray_body
     assert "task.status === \"succeeded\" && <button className=\"small\" onClick={() => onDismiss(task)}>完成</button>" in task_tray_body
-    assert "任务正在提交到队列。" in source
+    assert "正在提交生成请求。" in source
 
 
 def test_frontend_request_helper_avoids_get_content_type_preflight():
@@ -313,6 +334,111 @@ def test_frontend_migrates_ai_workflows_to_task_submission():
     ]:
         assert f'task_type: "{task_type}"' in source
     assert "navigator.onLine" in source
+
+
+def test_frontend_ai_streaming_uses_shared_view_model_and_stage_mapping():
+    source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+
+    assert "const AI_RUN_STAGES" in source
+    for stage in [
+        "preparing_context",
+        "queued",
+        "calling_model",
+        "streaming",
+        "validating_output",
+        "saving_result",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "reconnecting",
+    ]:
+        assert f'"{stage}"' in source
+
+    for helper in [
+        "normalizeTaskAiRun",
+        "normalizeStreamAiRun",
+        "mergeAiRunEvent",
+        "isTerminalAiRun",
+        "getAiRunStageMeta",
+    ]:
+        assert f"function {helper}" in source
+
+
+def test_frontend_ai_streaming_surfaces_reuse_shared_components():
+    source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+
+    for component in ["AiRunTimeline", "AiStreamingText", "AiStreamingSurface"]:
+        assert f"function {component}" in source
+
+    task_tray_body = source.split("function TaskTray", 1)[1].split("function taskTargetTab", 1)[0]
+    assert "<AiRunTimeline" in task_tray_body
+    assert "<AiStreamingText" in task_tray_body
+
+    strategy_body = source.split("function Strategy", 1)[1].split("function StrategyList", 1)[0]
+    assert "<AiStreamingSurface" in strategy_body
+    assert "normalizeStreamAiRun" in strategy_body
+
+
+def test_frontend_ai_progress_surfaces_are_page_local_across_ai_pages():
+    source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+
+    page_slices = {
+        "Jobs": source.split("function Jobs", 1)[1].split("function MatchReportPanel", 1)[0],
+        "Resume Studio": source.split("function ResumeStudio", 1)[1].split("async function createVersionForDraft", 1)[0],
+        "Strategy": source.split("function Strategy", 1)[1].split("function StrategyList", 1)[0],
+        "Evidence": source.split("function Evidence", 1)[1].split("function Applications", 1)[0],
+    }
+
+    for body in page_slices.values():
+        assert "<AiStreamingSurface" in body
+        assert "localAiRun" in body
+        assert "page-local-ai-surface" in body
+
+
+def test_frontend_global_task_tray_is_secondary_to_page_local_ai_progress():
+    source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+    css = (ROOT / "frontend" / "src" / "styles.css").read_text(encoding="utf-8")
+    task_tray_body = source.split("function TaskTray", 1)[1].split("function taskTargetTab", 1)[0]
+
+    assert 'aria-label="AI task activity"' in task_tray_body
+    assert "page-local-ai-surface" in source
+    assert "task-tray-secondary" in task_tray_body
+    assert ".task-tray-secondary" in css
+    assert ".page-local-ai-surface" in css
+
+
+def test_frontend_ai_streaming_keeps_process_text_separate_from_results():
+    source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+
+    assert "processTranscript" in source
+    assert "generation_progress" in source
+    assert "official_result_pending" in source
+    assert "data.delta && !terminal" in source
+    assert "saved" in source
+    assert "refreshTaskResultTarget" in source
+
+
+def test_frontend_ai_answers_use_polished_result_card_language():
+    source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+    css = (ROOT / "frontend" / "src" / "styles.css").read_text(encoding="utf-8")
+    surface_body = source.split("function AiStreamingSurface", 1)[1].split("function Jobs", 1)[0]
+
+    for fragment in [
+        "ai-answer-card",
+        "answer-summary",
+        "answer-process",
+        "AI 生成进度",
+        "结果已保存",
+        "生成过程",
+        "当前结论",
+    ]:
+        assert fragment in surface_body
+
+    assert "AI result saved" not in surface_body
+    assert "AI generation in progress" not in surface_body
+    assert ".ai-answer-card" in css
+    assert ".answer-summary" in css
+    assert ".answer-process" in css
 
 
 def test_dashboard_uses_editorial_career_brief_design():
@@ -623,6 +749,52 @@ def test_resume_editor_supports_multi_section_controls():
     assert "min-width: 140px;" in css
     assert "justify-content: flex-start;" in css
     assert ".section-editor-head label strong" in css
+
+
+def test_technical_resume_template_has_polished_markup_contracts():
+    source = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+
+    technical_body = source.split("function TechnicalResumePreview", 1)[1].split("const emptyEvidenceForm", 1)[0]
+    for fragment in [
+        "technical-hero-mark",
+        "technical-identity-main",
+        "technical-contact-row",
+        "technical-section-rule",
+        "technical-entry-meta",
+        "technical-entry-detail",
+        "technical-entry-label",
+        "technical-bullet-list",
+        "technical-skill-cloud",
+    ]:
+        assert fragment in technical_body
+
+    assert "resolveResumeTemplate(normalizedResume.template_settings.template_id)" in source
+    assert 'template.id === "sysu-technical"' in source
+    assert "ClassicSidebarResumePreview" in source
+
+
+def test_ai_streaming_and_technical_resume_css_contracts():
+    css = (ROOT / "frontend" / "src" / "styles.css").read_text(encoding="utf-8")
+
+    for selector in [
+        ".ai-run-timeline",
+        ".ai-run-step",
+        ".ai-run-step.active",
+        ".ai-streaming-surface",
+        ".ai-streaming-text",
+        ".ai-streaming-text.process-transcript",
+        ".technical-hero-mark",
+        ".technical-contact-row",
+        ".technical-section-rule",
+        ".technical-entry-meta",
+        ".technical-entry-detail",
+        ".technical-bullet-list",
+        ".technical-skill-cloud",
+    ]:
+        assert selector in css
+
+    assert "@media print" in css
+    assert ".technical-resume-paper" in css
 
 
 def test_resume_preview_supports_multipage_copy_without_clipping():

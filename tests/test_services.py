@@ -1,5 +1,6 @@
 from pathlib import Path
 from datetime import datetime, timedelta
+import time
 from typing import Dict, Optional
 
 import pytest
@@ -204,6 +205,95 @@ def test_ai_cache_key_changes_when_inputs_or_model_change(tmp_path):
     assert base.startswith("careerpilot:ai:")
     assert base != changed_job
     assert base != changed_model
+
+
+def test_intermediate_ai_artifact_cache_keys_hit_and_miss_on_exact_inputs(tmp_path):
+    cache = MemoryAiCache(enabled=True)
+    service = CareerPilotService(
+        JsonStore(tmp_path / "artifact-cache.json"),
+        ai_config={"provider": "mock", "model": "mock-artifact-cache", "output_mode": "strict"},
+        ai_cache=cache,
+    )
+
+    jd_key = service.build_ai_artifact_cache_key(
+        "jd-summary",
+        schema_version="v1",
+        input_versions={"job_id": "job-1", "content_hash": "hash-a", "updated_at": "2026-07-10T00:00:00"},
+        provider_tier="fast",
+        params={"language": "zh-CN"},
+    )
+    changed_jd_key = service.build_ai_artifact_cache_key(
+        "jd-summary",
+        schema_version="v1",
+        input_versions={"job_id": "job-1", "content_hash": "hash-b", "updated_at": "2026-07-10T00:00:00"},
+        provider_tier="fast",
+        params={"language": "zh-CN"},
+    )
+    resume_key = service.build_ai_artifact_cache_key(
+        "resume-summary",
+        schema_version="v1",
+        input_versions={"resume_version_id": "version-1", "content_hash": "resume-a"},
+        provider_tier="fast",
+    )
+
+    assert jd_key.startswith("careerpilot:ai-artifact:jd-summary:")
+    assert jd_key != changed_jd_key
+    assert resume_key != jd_key
+    assert service.get_cached_ai_artifact(jd_key, schema_version="v1") is None
+
+    service.set_cached_ai_artifact(jd_key, schema_version="v1", output={"summary": "JD summary"})
+
+    assert service.get_cached_ai_artifact(jd_key, schema_version="v1") == {"summary": "JD summary"}
+    assert service.get_cached_ai_artifact(jd_key, schema_version="v2") is None
+    assert service.get_cached_ai_artifact(changed_jd_key, schema_version="v1") is None
+
+
+def test_prepare_context_fragments_runs_parallel_and_bounds_optional_failures(tmp_path):
+    service = build_service(tmp_path, {"provider": "mock", "model": "mock-fragments", "output_mode": "strict"})
+
+    def slow_fragment(value):
+        time.sleep(0.05)
+        return value
+
+    def optional_failure():
+        raise RuntimeError("optional evidence unavailable")
+
+    started = time.perf_counter()
+    result = service.prepare_context_fragments(
+        {
+            "job": {"required": True, "builder": lambda: slow_fragment({"job_id": "job-1"})},
+            "resume": {"required": True, "builder": lambda: slow_fragment({"resume_id": "resume-1"})},
+            "evidence": {"required": False, "builder": optional_failure},
+        }
+    )
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 0.09
+    assert result["fragments"]["job"] == {"job_id": "job-1"}
+    assert result["fragments"]["resume"] == {"resume_id": "resume-1"}
+    assert result["missing"]["evidence"]["required"] is False
+    assert "optional evidence unavailable" in result["missing"]["evidence"]["error"]
+
+    with pytest.raises(RuntimeError, match="required context fragment failed: job"):
+        service.prepare_context_fragments({"job": {"required": True, "builder": optional_failure}})
+
+
+def test_model_route_selection_uses_current_provider_as_default_tiers(tmp_path):
+    service = build_service(tmp_path, {"provider": "mock", "model": "mock-route-default", "output_mode": "strict"})
+
+    deterministic = service.select_ai_model_route("filtering")
+    summary = service.select_ai_model_route("summary")
+    final = service.select_ai_model_route("final-reasoning")
+
+    assert deterministic["tier"] == "deterministic"
+    assert deterministic["provider_call"] is False
+    assert deterministic["provider"] is None
+    assert summary["tier"] == "fast"
+    assert summary["provider"] == "mock"
+    assert summary["model"] == "mock-route-default"
+    assert final["tier"] == "full"
+    assert final["provider"] == "mock"
+    assert final["model"] == "mock-route-default"
 
 
 def test_ai_cache_clear_deletes_only_cache_namespace(tmp_path):

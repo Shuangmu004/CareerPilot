@@ -1,4 +1,5 @@
 import json
+import time
 from pathlib import Path
 from threading import RLock
 from typing import Callable, List, Optional, Protocol, TypeVar
@@ -48,12 +49,24 @@ class JsonStore:
 
     def save(self, state: ApiState) -> ApiState:
         with self._lock:
-            tmp_path = self.path.with_suffix(f"{self.path.suffix}.tmp")
-            tmp_path.write_text(
-                state.model_dump_json(indent=2),
-                encoding="utf-8",
-            )
-            tmp_path.replace(self.path)
+            payload = state.model_dump_json(indent=2)
+            last_error: Optional[OSError] = None
+            for attempt in range(5):
+                tmp_path = self.path.with_suffix(f"{self.path.suffix}.{attempt}.{id(self)}.tmp")
+                try:
+                    tmp_path.write_text(payload, encoding="utf-8")
+                    tmp_path.replace(self.path)
+                    return state
+                except OSError as exc:
+                    last_error = exc
+                    try:
+                        if tmp_path.exists():
+                            tmp_path.unlink()
+                    except OSError:
+                        pass
+                    time.sleep(0.025 * (attempt + 1))
+            if last_error:
+                raise last_error
             return state
 
     def list_items(self, collection: str) -> List[BaseModel]:

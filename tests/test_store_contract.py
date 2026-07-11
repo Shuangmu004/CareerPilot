@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -212,6 +213,33 @@ def test_json_store_round_trips_ai_tasks(tmp_path):
     updated = store.update_item("ai_tasks", task.id, lambda item: item.model_copy(update={"status": AiTaskStatus.running}))
     assert updated.status == AiTaskStatus.running
     assert store.delete_item("ai_tasks", task.id) is True
+
+
+def test_json_store_retries_transient_tmp_write_permission_error(tmp_path):
+    store = JsonStore(tmp_path / "careerpilot.json")
+    original_write_text = Path.write_text
+    attempts = {"count": 0}
+
+    def flaky_write_text(path, *args, **kwargs):
+        if path.name.endswith(".tmp") and attempts["count"] == 0:
+            attempts["count"] += 1
+            raise PermissionError("tmp file busy")
+        return original_write_text(path, *args, **kwargs)
+
+    state = ApiState()
+    state.jobs.append(
+        JobOpportunity(
+            company="Retry",
+            role="AI Engineer",
+            description="Python FastAPI React Redis Postgres and AI workflow development responsibilities.",
+        )
+    )
+
+    with patch.object(Path, "write_text", flaky_write_text):
+        store.save(state)
+
+    assert attempts["count"] == 1
+    assert store.load().jobs[0].company == "Retry"
 
 
 def test_relational_upsert_does_not_assign_updated_at_twice():

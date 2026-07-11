@@ -292,6 +292,7 @@ class RedisRuntime(BaseRedisRuntime):
         self.port = parsed.port or 6379
         self.database = int(parsed.path.lstrip("/") or 0) if parsed.path else 0
         self.password = parsed.password
+        self.command_timeout = 2.0
 
     def _encode(self, parts: tuple[str, ...]) -> bytes:
         return ("*" + str(len(parts)) + "\r\n" + "".join(f"${len(part.encode('utf-8'))}\r\n{part}\r\n" for part in parts)).encode("utf-8")
@@ -337,11 +338,12 @@ class RedisRuntime(BaseRedisRuntime):
             raise RedisRuntimeError(self._read_line(sock).decode("utf-8", errors="replace"))
         return None
 
-    def _send(self, *parts: str, timeout: float = 0.5) -> Any:
+    def _send(self, *parts: str, timeout: Optional[float] = None) -> Any:
         if not self.enabled or not self.host:
             return None
+        effective_timeout = timeout if timeout is not None else self.command_timeout
         try:
-            with socket.create_connection((self.host, self.port), timeout=timeout) as sock:
+            with socket.create_connection((self.host, self.port), timeout=effective_timeout) as sock:
                 if self.password:
                     sock.sendall(self._encode(("AUTH", self.password)))
                     self._read_response(sock)

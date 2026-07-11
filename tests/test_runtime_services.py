@@ -70,6 +70,14 @@ def test_redis_runtime_memory_adapter_supports_cache_lock_and_rate_limit():
     assert runtime.health()["status"] == "memory-fallback"
 
 
+def test_redis_runtime_uses_less_aggressive_default_command_timeout():
+    from backend.app.redis_runtime import RedisRuntime
+
+    runtime = RedisRuntime("redis://127.0.0.1:6379/0", namespace="careerpilot:test", ttl_seconds=60)
+
+    assert runtime.command_timeout >= 2.0
+
+
 def test_production_ai_config_rejects_mock_missing_key_and_fallback(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APP_ENV", "production")

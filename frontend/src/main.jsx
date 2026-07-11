@@ -4,7 +4,6 @@ import "./styles.css";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const ACTIVE_TASK_IDS_KEY = "careerpilot.activeTaskIds";
-const TASK_TRAY_POSITION_KEY = "careerpilot.taskTrayPosition";
 const PAGE_BACKEND_ENDPOINTS = {
   bulkAnalyzeJobs: "/jobs/bulk-analyze",
   archiveJob: "/archive",
@@ -21,6 +20,7 @@ const PAGE_BACKEND_ENDPOINTS = {
 };
 const TABS = [
   { id: "Dashboard", label: "总览", hint: "进展与待办" },
+  { id: "Profile", label: "\u4e2a\u4eba", hint: "\u8d44\u4ea7\u4e0e\u5f85\u529e" },
   { id: "Jobs", label: "岗位", hint: "JD 分析" },
   { id: "Resume Studio", label: "简历工作台", hint: "编辑与导出" },
   { id: "Strategy", label: "策略", hint: "AI 决策" },
@@ -30,6 +30,7 @@ const TABS = [
 ];
 const TAB_HASH = {
   "#dashboard": "Dashboard",
+  "#profile": "Profile",
   "#jobs": "Jobs",
   "#resume-studio": "Resume Studio",
   "#strategy": "Strategy",
@@ -39,7 +40,6 @@ const TAB_HASH = {
 };
 const TAB_TO_HASH = Object.fromEntries(Object.entries(TAB_HASH).map(([hash, tab]) => [tab, hash]));
 const APPLICATION_COLUMNS = ["saved", "ready-to-apply", "applied", "interview", "offer", "rejected", "archived"];
-const DEFAULT_TASK_TRAY_POSITION = { right: 24, bottom: 24 };
 const STATUS_LABELS = {
   saved: "已收藏",
   "ready-to-apply": "待投递",
@@ -86,6 +86,19 @@ const AI_STAGE_LABELS = {
   "succeeded": "已完成",
   "cancelled": "已取消",
 };
+const AI_RUN_STAGES = [
+  { id: "preparing_context", progress: 12 },
+  { id: "queued", progress: 18 },
+  { id: "calling_model", progress: 34 },
+  { id: "streaming", progress: 58 },
+  { id: "validating_output", progress: 76 },
+  { id: "saving_result", progress: 90 },
+  { id: "succeeded", progress: 100 },
+  { id: "failed", progress: 100 },
+  { id: "cancelled", progress: 100 },
+  { id: "reconnecting", progress: 42 },
+];
+
 const EVIDENCE_TYPE_LABELS = {
   "project-evidence": "项目证据",
   "skill-evidence": "技能证据",
@@ -96,6 +109,7 @@ const EVIDENCE_TYPE_LABELS = {
 const EVIDENCE_SELECT_OPTIONS = Object.entries(EVIDENCE_TYPE_LABELS).map(([value, label]) => ({ value, label }));
 const PAGE_ACTION_MATRIX = [
   { page: "Dashboard", actions: ["查看待办", "查看跟进"] },
+  { page: "Profile", actions: ["\u67e5\u770b\u7b80\u5386\u7248\u672c", "\u67e5\u770b\u76ee\u6807\u5c97\u4f4d", "\u67e5\u770b\u6295\u9012\u8bb0\u5f55", "\u5904\u7406\u5f85\u529e"] },
   { page: "Jobs", actions: ["保存岗位", "分析 JD", "生成匹配报告", "生成定制版简历"] },
   { page: "Resume Studio", actions: ["保存草稿", "保存版本", "生成 AI 建议", "导出 PDF", "下载导出"] },
   { page: "Strategy", actions: ["生成策略报告", "生成岗位优先级", "生成面试准备包"] },
@@ -135,10 +149,83 @@ function isTerminalTaskStatus(status) {
   return ["succeeded", "failed", "cancelled", "stale"].includes(status);
 }
 
+function isTerminalAiRun(run = {}) {
+  return ["succeeded", "failed", "cancelled", "completed", "saved"].includes(run.status || run.stage);
+}
+
+function getAiRunStageMeta(stage, status) {
+  const stageId = stage || status || "queued";
+  const normalizedStage = stageId === "completed" || stageId === "saved" ? "succeeded" : stageId;
+  const meta = AI_RUN_STAGES.find((item) => item.id === normalizedStage) || AI_RUN_STAGES.find((item) => item.id === "queued");
+  return {
+    ...meta,
+    id: normalizedStage,
+    label: AI_STAGE_LABELS[normalizedStage] || labelStatus(normalizedStage),
+  };
+}
+
+function normalizeTaskAiRun(task = {}, processTranscript = "", workerOnline = true) {
+  const reconnecting = Boolean(task.reconnecting);
+  const stage = reconnecting ? "reconnecting" : task.stage || task.status || "queued";
+  const meta = getAiRunStageMeta(stage, task.status);
+  const terminal = isTerminalTaskStatus(task.status);
+  return {
+    id: task.id,
+    source: "task",
+    stage: meta.id,
+    status: task.status || meta.id,
+    progress: task.progress ?? meta.progress,
+    message: task.latest_message || task.error_message || formatTaskStage(task, workerOnline),
+    delta: processTranscript,
+    processTranscript,
+    elapsed_ms: task.elapsed_ms || 0,
+    reconnecting,
+    terminal,
+    resultAction: task.status === "succeeded" ? "official_result_pending" : "",
+    presentation: terminal ? "official_result_pending" : "generation_progress",
+    cache_hit: task.cache_hit,
+  };
+}
+
+function normalizeStreamAiRun(run = {}, processTranscript = "") {
+  const stage = run?.stage || run?.event_type || "queued";
+  const meta = getAiRunStageMeta(stage, run?.status);
+  const terminal = isTerminalAiRun({ ...run, stage: meta.id });
+  return {
+    id: run?.run_id || run?.id || "page-stream",
+    source: "page-stream",
+    stage: meta.id,
+    status: terminal ? "succeeded" : run?.status || meta.id,
+    progress: run?.progress ?? meta.progress,
+    message: run?.message || meta.label,
+    delta: run?.delta || "",
+    processTranscript,
+    elapsed_ms: run?.elapsed_ms || 0,
+    reconnecting: false,
+    terminal,
+    resultAction: terminal ? "official_result_pending" : "",
+    presentation: terminal ? "official_result_pending" : "generation_progress",
+    cache_hit: run?.cache_hit,
+    ["provider"]: run?.provider,
+    ["model"]: run?.model,
+  };
+}
+
+function mergeAiRunEvent(current = {}, event = {}) {
+  const next = {
+    ...current,
+    ...event,
+    stage: event.stage || event.event_type || current.stage,
+    message: event.message || current.message,
+    elapsed_ms: event.elapsed_ms ?? current.elapsed_ms,
+  };
+  return normalizeStreamAiRun(next, current.processTranscript || "");
+}
+
 function formatTaskStage(task = {}, workerOnline = true) {
   if (isTerminalTaskStatus(task.status)) return labelStatus(task.status);
   if (task.status === "queued" && !workerOnline) return "等待 AI worker";
-  if (task.status === "queued") return "排队中";
+  if (task.status === "queued") return "后台准备中";
   if (task.stage && AI_STAGE_LABELS[task.stage]) return AI_STAGE_LABELS[task.stage];
   if (task.stage) return task.stage;
   if (task.status === "running") return "AI 正在处理";
@@ -538,14 +625,6 @@ function App() {
   const taskStreamRetryRef = useRef({});
   const [typewriterQueue, setTypewriterQueue] = useState({});
   const [typewriterText, setTypewriterText] = useState({});
-  const [taskTrayCollapsed, setTaskTrayCollapsed] = useState(false);
-  const [taskTrayPosition, setTaskTrayPosition] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem(TASK_TRAY_POSITION_KEY) || "null") || DEFAULT_TASK_TRAY_POSITION;
-    } catch {
-      return DEFAULT_TASK_TRAY_POSITION;
-    }
-  });
   const [resultFocus, setResultFocus] = useState(null);
 
   async function loadResource(path, setter, fallback) {
@@ -760,7 +839,7 @@ function App() {
       stage: "queued",
       progress: 0,
       summary: payload.summary,
-      latest_message: "任务正在提交到队列。",
+      latest_message: "正在提交生成请求。",
       client_pending: true,
       can_cancel: false,
     };
@@ -773,7 +852,7 @@ function App() {
       ...optimisticTask,
       id: response.task_id,
       status: response.status || "queued",
-      latest_message: response.deduped ? "已有相同 AI 任务正在运行。" : "任务已进入 AI 队列。",
+      latest_message: response.deduped ? "已有相同内容正在生成。" : "已进入后台生成。",
       client_pending: false,
     };
     setActiveTasks((current) => {
@@ -781,7 +860,7 @@ function App() {
       return [queuedTask, ...withoutOptimistic].slice(0, 8);
     });
     refreshTask(response.task_id);
-    setMessage(response.deduped ? "已有相同 AI 任务正在运行，已切换到任务托盘查看进度。" : "AI 任务已加入队列，可在右下角查看进度。");
+    setMessage(response.deduped ? "已有相同内容正在生成，已同步到当前工作区。" : "AI 已开始生成，可在当前页面查看进度。");
     return queuedTask;
   }
 
@@ -808,10 +887,6 @@ function App() {
   useEffect(() => {
     localStorage.setItem(ACTIVE_TASK_IDS_KEY, JSON.stringify(activeTasks.map((task) => task.id)));
   }, [activeTasks]);
-
-  useEffect(() => {
-    localStorage.setItem(TASK_TRAY_POSITION_KEY, JSON.stringify(taskTrayPosition));
-  }, [taskTrayPosition]);
 
   useEffect(() => {
     let disposed = false;
@@ -980,12 +1055,36 @@ function App() {
       </aside>
 
       <main className="workspace immersive-war-room">
-        {message && (
-          <div className="notice" role="status">
-            <span>{message}</span>
-            <button className="ghost small" onClick={() => setMessage("")}>关闭</button>
-          </div>
-        )}
+        <div className="workspace-topbar">
+          {message ? (
+            <div className="notice" role="status">
+              <span>{message}</span>
+              <button className="ghost small" onClick={() => setMessage("")}>关闭</button>
+            </div>
+          ) : (
+            <div className="notice idle" role="status">
+              <span>已同步</span>
+            </div>
+          )}
+          <ActivityStatus
+            tasks={activeTasks}
+            typewriterText={typewriterText}
+            workerOnline={Boolean(configHealth?.ai_runtime?.tasks?.worker?.online)}
+            onCancel={async (task) => {
+              await request(`/ai-tasks/${task.id}/cancel`, { method: "POST" });
+              await refreshTask(task.id);
+            }}
+            onRetry={async (task) => {
+              const response = await request(`/ai-tasks/${task.id}/retry`, { method: "POST" });
+              await refreshTask(response.task_id);
+            }}
+            onViewResult={handleViewTaskResult}
+            onDismiss={async (task) => {
+              setActiveTasks((current) => current.filter((item) => item.id !== task.id));
+              await request(`/ai-tasks/${task.id}`, { method: "DELETE" });
+            }}
+          />
+        </div>
         {active === "Dashboard" && (
           <Dashboard
             dashboard={dashboard}
@@ -995,6 +1094,17 @@ function App() {
             matchReports={matchReports}
             versions={versions}
             loading={initializingDashboard}
+            onOpenPage={openWorkflowPage}
+          />
+        )}
+        {active === "Profile" && (
+          <Profile
+            resumes={resumes}
+            versions={versions}
+            jobs={jobs}
+            applications={applications}
+            matchReports={matchReports}
+            dashboard={dashboard}
             onOpenPage={openWorkflowPage}
           />
         )}
@@ -1102,30 +1212,58 @@ function App() {
           />
         )}
       </main>
-      <TaskTray
-        tasks={activeTasks}
-        typewriterText={typewriterText}
-        workerOnline={Boolean(configHealth?.ai_runtime?.tasks?.worker?.online)}
-        onCancel={async (task) => {
-          await request(`/ai-tasks/${task.id}/cancel`, { method: "POST" });
-          await refreshTask(task.id);
-        }}
-        onRetry={async (task) => {
-          const response = await request(`/ai-tasks/${task.id}/retry`, { method: "POST" });
-          await refreshTask(response.task_id);
-        }}
-        onViewResult={handleViewTaskResult}
-        collapsed={taskTrayCollapsed}
-        position={taskTrayPosition}
-        onMove={setTaskTrayPosition}
-        onResetPosition={() => setTaskTrayPosition(DEFAULT_TASK_TRAY_POSITION)}
-        onToggleCollapsed={() => setTaskTrayCollapsed((current) => !current)}
-        onDismiss={async (task) => {
-          setActiveTasks((current) => current.filter((item) => item.id !== task.id));
-          await request(`/ai-tasks/${task.id}`, { method: "DELETE" });
-        }}
-      />
     </div>
+  );
+}
+
+function ActivityStatus({ tasks, typewriterText, workerOnline, onCancel, onRetry, onViewResult, onDismiss }) {
+  const runningCount = tasks.filter((task) => !isTerminalTaskStatus(task.status)).length;
+  const doneCount = tasks.filter((task) => task.status === "succeeded").length;
+  const failedCount = tasks.filter((task) => task.status === "failed").length;
+  const summary = runningCount
+    ? `AI 正在处理 ${runningCount} 项`
+    : failedCount
+      ? `${failedCount} 项需要处理`
+      : doneCount
+        ? `${doneCount} 项结果已保存`
+        : "后台无生成";
+
+  return (
+    <details className="activity-status">
+      <summary>
+        <span className={runningCount ? "activity-dot running" : failedCount ? "activity-dot failed" : "activity-dot"} />
+        <strong>{summary}</strong>
+      </summary>
+      <div className="activity-popover">
+        {!tasks.length && (
+          <div className="activity-empty">
+            <strong>后台无生成</strong>
+            <span>AI 结果会显示在当前页面，这里只保留轻量状态入口。</span>
+          </div>
+        )}
+        {tasks.map((task) => {
+          const run = normalizeTaskAiRun(task, typewriterText[task.id] || "", workerOnline);
+          return (
+            <article className={`activity-item ${task.status}`} key={task.id}>
+              <div className="activity-item-head">
+                <strong>{task.summary || labelAiStatus(task.task_type)}</strong>
+                <small>{formatTaskStage(task, workerOnline)}</small>
+              </div>
+              <AiRunTimeline run={run} compact />
+              <p className="activity-message">{task.latest_message || task.error_message || "后台生成状态会在这里更新。"}</p>
+              {!isTerminalTaskStatus(task.status) && typewriterText[task.id] && <AiStreamingText run={run} compact />}
+              <div className="activity-actions">
+                {task.can_cancel && <button className="secondary small" onClick={() => onCancel(task)}>取消</button>}
+                {task.status === "failed" && <button className="secondary small" onClick={() => onRetry(task)}>重试</button>}
+                {task.status === "succeeded" && <button className="secondary small" onClick={() => onViewResult(task)}>查看结果</button>}
+                {task.status === "succeeded" && <button className="small" onClick={() => onDismiss(task)}>完成</button>}
+                {isTerminalTaskStatus(task.status) && <button className="ghost small" onClick={() => onDismiss(task)}>删除记录</button>}
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </details>
   );
 }
 
@@ -1195,7 +1333,7 @@ function TaskTray({ tasks, typewriterText, workerOnline, onCancel, onRetry, onVi
     );
   }
   return (
-    <aside ref={trayRef} className="task-tray" style={trayStyle} aria-label="AI 任务托盘">
+    <aside ref={trayRef} className="task-tray task-tray-secondary" style={trayStyle} aria-label="AI task activity">
       <div className="task-tray-head" onMouseDown={startDrag} onDoubleClick={onResetPosition}>
         <span>AI 任务</span>
         <small>{runningCount ? `${runningCount} 个运行中` : tasks.length ? `${tasks.length} 条记录` : "空闲"}</small>
@@ -1208,7 +1346,8 @@ function TaskTray({ tasks, typewriterText, workerOnline, onCancel, onRetry, onVi
         </div>
       )}
       {tasks.map((task) => {
-        const progress = task.progress ?? (task.status === "running" ? 48 : isTerminalTaskStatus(task.status) ? 100 : 8);
+        const run = normalizeTaskAiRun(task, typewriterText[task.id] || "", workerOnline);
+        const progress = run.progress ?? (task.status === "running" ? 48 : isTerminalTaskStatus(task.status) ? 100 : 8);
         return (
           <article className={`task-card ${task.status}`} key={task.id}>
             <div className="task-card-top">
@@ -1218,11 +1357,12 @@ function TaskTray({ tasks, typewriterText, workerOnline, onCancel, onRetry, onVi
               </div>
               {task.reconnecting && <Badge tone="neutral">离线</Badge>}
             </div>
+            <AiRunTimeline run={run} compact />
             <div className="task-progress" aria-label={`任务进度 ${progress}%`}>
               <span style={{ width: `${progress}%` }} />
             </div>
             <p className="task-message">{task.latest_message || task.error_message || "任务事件会在这里实时更新。"}</p>
-            {!isTerminalTaskStatus(task.status) && typewriterText[task.id] && <p className="typewriter-text">{typewriterText[task.id]}</p>}
+            {!isTerminalTaskStatus(task.status) && typewriterText[task.id] && <AiStreamingText run={run} compact />}
             <div className="task-actions">
               {task.can_cancel && <button className="secondary small" onClick={() => onCancel(task)}>取消</button>}
               {task.status === "failed" && <button className="secondary small" onClick={() => onRetry(task)}>重试</button>}
@@ -1445,6 +1585,148 @@ function buildWorkflowActions({ jobs = [], matchReports = [], versions = [], app
     tone: "warning",
   }));
   return [...followupActions, ...jobActions].slice(0, 6);
+}
+
+function Profile({
+  resumes = [],
+  versions = [],
+  jobs = [],
+  applications = [],
+  matchReports = [],
+  dashboard,
+  onOpenPage,
+}) {
+  const [section, setSection] = useState("versions");
+  const followups = dashboard?.upcoming_followups || [];
+  const pendingActions = buildWorkflowActions({ jobs, matchReports, versions, applications, followups });
+  const activeJobs = jobs.filter((job) => job.status !== "archived");
+  const latestVersions = versions.slice(0, 8);
+  const latestApplications = applications.slice(0, 8);
+  const tabs = [
+    { id: "versions", label: "简历版本", count: versions.length },
+    { id: "jobs", label: "目标岗位", count: activeJobs.length },
+    { id: "applications", label: "投递记录", count: applications.length },
+    { id: "pending", label: "待处理", count: pendingActions.length },
+  ];
+
+  return (
+    <section className="page-stack immersive-page profile-workspace">
+      <PageHeader
+        eyebrow="个人"
+        title="我的求职资产"
+        description="集中查看简历版本、目标岗位、投递记录和当前待处理动作。"
+        actions={<button onClick={() => onOpenPage("Resume Studio")}>打开简历工作台</button>}
+      />
+
+      <div className="metric-grid profile-metrics">
+        <Metric label="简历版本" value={versions.length} detail={`${resumes.length} 份简历资产`} onClick={() => setSection("versions")} />
+        <Metric label="目标岗位" value={activeJobs.length} detail="当前跟进岗位" onClick={() => setSection("jobs")} />
+        <Metric label="投递记录" value={applications.length} detail="管道记录" onClick={() => setSection("applications")} />
+        <Metric label="待处理" value={pendingActions.length} detail="下一步动作" tone={pendingActions.length ? "warning" : "normal"} onClick={() => setSection("pending")} />
+      </div>
+
+      <div className="profile-tabs" role="tablist" aria-label="个人资产分类">
+        {tabs.map((tab) => (
+          <button className={section === tab.id ? "active" : "secondary"} key={tab.id} onClick={() => setSection(tab.id)} type="button">
+            <span>{tab.label}</span>
+            <small>{tab.count}</small>
+          </button>
+        ))}
+      </div>
+
+      {section === "versions" && (
+        <section className="panel profile-panel">
+          <PanelTitle title="简历版本" description="查看通用版和针对岗位生成的定制版简历。" />
+          <div className="profile-list">
+            {latestVersions.length ? latestVersions.map((version) => {
+              const job = jobs.find((item) => item.id === version.target_job_id);
+              return (
+                <button className="list-row clickthrough-row" key={version.id} onClick={() => onOpenPage("Resume Studio")} type="button">
+                  <div>
+                    <strong>{version.title}</strong>
+                    <span>{job ? `${job.company} · ${job.role}` : "通用简历版本"}</span>
+                  </div>
+                  <Badge tone={version.status === "active" ? "success" : "neutral"}>{labelStatus(version.status)}</Badge>
+                </button>
+              );
+            }) : (
+              <EmptyState title="暂无简历版本" description="先进入简历工作台保存第一个版本。" compact>
+                <button onClick={() => onOpenPage("Resume Studio")}>创建简历版本</button>
+              </EmptyState>
+            )}
+          </div>
+        </section>
+      )}
+
+      {section === "jobs" && (
+        <section className="panel profile-panel">
+          <PanelTitle title="目标岗位" description="快速回到正在跟进的岗位和匹配流程。" />
+          <div className="profile-list">
+            {activeJobs.length ? activeJobs.slice(0, 8).map((job) => {
+              const workflow = getJobWorkflowState(job, { matchReports, versions, applications });
+              return (
+                <button className="list-row clickthrough-row" key={job.id} onClick={() => onOpenPage("Jobs")} type="button">
+                  <div>
+                    <strong>{job.role}</strong>
+                    <span>{job.company} · {workflow.nextAction.label}</span>
+                  </div>
+                  <Badge tone={workflow.nextAction.tone}>{job.analysis_stale ? "待分析" : "已分析"}</Badge>
+                </button>
+              );
+            }) : (
+              <EmptyState title="暂无目标岗位" description="先添加一个真实 JD，再开始匹配和投递。" compact>
+                <button onClick={() => onOpenPage("Jobs")}>添加目标岗位</button>
+              </EmptyState>
+            )}
+          </div>
+        </section>
+      )}
+
+      {section === "applications" && (
+        <section className="panel profile-panel">
+          <PanelTitle title="投递记录" description="查看已投递、面试、offer 和跟进状态。" />
+          <div className="profile-list">
+            {latestApplications.length ? latestApplications.map((application) => {
+              const job = jobs.find((item) => item.id === application.job_id);
+              const version = versions.find((item) => item.id === application.resume_version_id);
+              return (
+                <button className="list-row clickthrough-row" key={application.id} onClick={() => onOpenPage("Applications")} type="button">
+                  <div>
+                    <strong>{job?.role || "未关联岗位"}</strong>
+                    <span>{job?.company || "未知公司"} · {version?.title || "未关联简历版本"}</span>
+                  </div>
+                  <Badge tone={application.status === "interview" || application.status === "offer" ? "success" : "neutral"}>{labelStatus(application.status)}</Badge>
+                </button>
+              );
+            }) : (
+              <EmptyState title="暂无投递记录" description="把目标岗位和简历版本加入投递管道。" compact>
+                <button onClick={() => onOpenPage("Applications")}>创建投递记录</button>
+              </EmptyState>
+            )}
+          </div>
+        </section>
+      )}
+
+      {section === "pending" && (
+        <section className="panel profile-panel">
+          <PanelTitle title="待处理" description="按岗位匹配、定制简历、投递和跟进状态生成下一步。" />
+          <div className="profile-list">
+            {pendingActions.length ? pendingActions.map((action) => (
+              <button className="list-row clickthrough-row" key={action.id} onClick={() => onOpenPage(action.page)} type="button">
+                <div>
+                  <strong>{action.title}</strong>
+                  <span>{action.detail}</span>
+                </div>
+                <Badge tone={action.tone}>{action.page}</Badge>
+              </button>
+            )) : (
+              <EmptyState title="暂无待处理事项" description="继续补充岗位、简历或投递记录后，这里会出现下一步动作。" compact />
+            )}
+          </div>
+        </section>
+      )}
+    </section>
+  );
 }
 
 function Dashboard({
@@ -1729,6 +2011,60 @@ function AiSkeleton({ lines = 3 }) {
   );
 }
 
+function AiRunTimeline({ run, compact = false }) {
+  if (!run) return null;
+  const activeIndex = Math.max(0, AI_RUN_STAGES.findIndex((stage) => stage.id === run.stage));
+  const visibleStages = AI_RUN_STAGES.filter((stage) => !["failed", "cancelled", "reconnecting"].includes(stage.id));
+  return (
+    <div className={`ai-run-timeline ${compact ? "compact" : ""}`} aria-label="AI lifecycle">
+      {visibleStages.map((stage, index) => {
+        const meta = getAiRunStageMeta(stage.id);
+        const active = stage.id === run.stage || index <= activeIndex;
+        return (
+          <span className={`ai-run-step ${active ? "active" : ""}`} key={stage.id}>
+            <i aria-hidden="true" />
+            <small>{meta.label}</small>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function AiStreamingText({ run, text, compact = false }) {
+  const processTranscript = text || run?.processTranscript || run?.delta || "";
+  if (!processTranscript) return null;
+  return (
+    <p className={`ai-streaming-text typewriter-text process-transcript ${compact ? "compact" : ""}`} data-kind={run?.presentation || "generation_progress"}>
+      {processTranscript}
+    </p>
+  );
+}
+
+function AiStreamingSurface({ run, busy, processTranscript, onRetry }) {
+  if (!run && !busy && !processTranscript) return null;
+  const normalizedRun = normalizeStreamAiRun(run || { stage: busy ? "queued" : "succeeded" }, processTranscript || "");
+  const saved = normalizedRun.presentation === "official_result_pending";
+  return (
+    <section className={`ai-streaming-surface ai-answer-card ${normalizedRun.stage}`} data-state={normalizedRun.presentation}>
+      <div className="answer-summary">
+        <span>{saved ? "结果已保存" : "AI 生成进度"}</span>
+        <strong>{normalizedRun.message || (saved ? "结果已写入当前工作区。" : "正在准备可用结果。")}</strong>
+        <small>{saved ? "可在下方正式结果区查看或继续操作。" : "生成过程仅用于进度提示，正式结果保存后才会进入业务记录。"}</small>
+      </div>
+      <AiRunTimeline run={normalizedRun} />
+      {busy && <AiSkeleton />}
+      <div className="answer-process">
+        <span>生成过程</span>
+        <strong>当前结论</strong>
+        <AiStreamingText run={normalizedRun} />
+        {!normalizedRun.processTranscript && <p>{saved ? "结果已完成保存。" : "正在整理上下文和候选答案。"}</p>}
+        {normalizedRun.stage === "failed" && onRetry && <button className="secondary" onClick={onRetry}>重试</button>}
+      </div>
+    </section>
+  );
+}
+
 function Jobs({ jobs, resumes, versions = [], matchReports, applications = [], reload, refreshMatchReportsData, refreshResumeData, setJobs, setMatchReports, onOpenResumeVersions, switchTab, setMessage, submitAiTask, resultFocus }) {
   const [form, setForm] = useState(emptyJob);
   const [analysisByJob, setAnalysisByJob] = useState({});
@@ -1739,6 +2075,7 @@ function Jobs({ jobs, resumes, versions = [], matchReports, applications = [], r
   const [activeReportId, setActiveReportId] = useState(matchReports[0]?.id || "");
   const selectedResume = resumes[0];
   const activeReport = matchReports.find((report) => report.id === activeReportId) || matchReports[0];
+  const localAiRun = normalizeStreamAiRun(aiRun || {}, "");
 
   useEffect(() => {
     if (resultFocus?.reportId && matchReports.some((report) => report.id === resultFocus.reportId)) {
@@ -1899,6 +2236,12 @@ function Jobs({ jobs, resumes, versions = [], matchReports, applications = [], r
         title="岗位 JD 分析"
         description="粘贴目标岗位 JD，提取关键词，并和当前简历做匹配分析。"
       />
+
+      {aiRun && (
+        <div className="page-local-ai-surface">
+          <AiStreamingSurface run={localAiRun} busy={Boolean(busyJobId || busyMatchJobIds.length)} processTranscript="" />
+        </div>
+      )}
 
       <form className="panel job-form" onSubmit={createJob}>
         <PanelTitle title="新增目标岗位" description="建议粘贴完整 JD，后续匹配度和简历建议都会基于这段内容。" />
@@ -2146,6 +2489,7 @@ function ResumeStudio({ resume, jobs, versions, suggestions, exports, reload, se
   const currentVersionIds = new Set(currentVersions.map((version) => version.id));
   const traceableSuggestions = suggestions.filter((item) => item.ai_call_id && currentVersionIds.has(item.resume_version_id));
   const currentExports = exports.filter((item) => currentVersionIds.has(item.resume_version_id));
+  const localAiRun = normalizeStreamAiRun(aiRun || {}, "");
 
   useEffect(() => {
     const nextDraft = normalizeResumeDraft(resume);
@@ -2427,7 +2771,11 @@ function ResumeStudio({ resume, jobs, versions, suggestions, exports, reload, se
             </details>
           </div>
         </div>
-        <AiRunStatus run={aiRun} />
+        {aiRun && (
+          <div className="page-local-ai-surface">
+            <AiStreamingSurface run={localAiRun} busy={operationBusy === "resume-suggestions"} processTranscript="" onRetry={suggest} />
+          </div>
+        )}
         <div className="studio-core resume-workbench-core">
           <section className="preview-frame resume-preview-workbench-canvas" aria-label="简历实时预览">
             <div className="preview-toolbar">
@@ -2906,11 +3254,11 @@ function TechnicalResumePreview({ resume, paperRef }) {
   return (
     <article className="paper technical-resume-paper" ref={paperRef} style={{ "--resume-accent": accent }}>
       <header className="technical-resume-hero">
-        <div className="technical-avatar">{(content.basic.name || "求").slice(0, 1)}</div>
-        <div className="technical-identity">
+        <div className="technical-avatar technical-hero-mark">{(content.basic.name || "求").slice(0, 1)}</div>
+        <div className="technical-identity technical-identity-main">
           <h1>姓名：{content.basic.name || "求职者"}</h1>
           <p>求职意向：{content.basic.role || "目标岗位"}</p>
-          <div className="technical-contact">
+          <div className="technical-contact technical-contact-row">
             {content.basic.phone && <span>联系电话：{content.basic.phone}</span>}
             {content.basic.email && <span>邮箱：{content.basic.email}</span>}
             {content.basic.location && <span>所在地：{content.basic.location}</span>}
@@ -2927,7 +3275,9 @@ function TechnicalResumePreview({ resume, paperRef }) {
         {isSectionVisible(resume, "skills") && content.skills.length > 0 && (
           <section className="technical-section">
             <TechnicalSectionTitle title="个人技能" />
-            <p className="technical-skills">{content.skills.join("、")}</p>
+            <div className="technical-skills technical-skill-cloud">
+              {content.skills.map((skill) => <span key={skill}>{skill}</span>)}
+            </div>
           </section>
         )}
       </main>
@@ -2936,7 +3286,7 @@ function TechnicalResumePreview({ resume, paperRef }) {
 }
 
 function TechnicalSectionTitle({ title }) {
-  return <h2 className="technical-section-title"><span aria-hidden="true"></span>{title}</h2>;
+  return <h2 className="technical-section-title"><span className="technical-section-rule" aria-hidden="true"></span>{title}</h2>;
 }
 
 function TechnicalEducationSection({ items }) {
@@ -2963,14 +3313,16 @@ function TechnicalExperienceSection({ title, items, getTitle }) {
       <TechnicalSectionTitle title={title} />
       {items.map((item, index) => (
         <article className="technical-entry" key={`${title}-${index}`}>
-          <div className="technical-entry-head">
+          <div className="technical-entry-head technical-entry-meta">
             <strong>{item.date}</strong>
             <strong>{getTitle(item)}</strong>
             <strong>{item.role}</strong>
           </div>
-          {item.description && <p><strong>项目描述：</strong>{item.description}</p>}
-          {item.tech_stack && <p><strong>技术栈：</strong>{item.tech_stack}</p>}
-          {sanitizeList(item.bullets).map((bullet) => <p key={bullet}>{bullet}</p>)}
+          {item.description && <p className="technical-entry-detail"><strong className="technical-entry-label">项目描述：</strong>{item.description}</p>}
+          {item.tech_stack && <p className="technical-entry-detail"><strong className="technical-entry-label">技术栈：</strong>{item.tech_stack}</p>}
+          <ul className="technical-bullet-list">
+            {sanitizeList(item.bullets).map((bullet) => <li key={bullet}>{bullet}</li>)}
+          </ul>
         </article>
       ))}
     </section>
@@ -3008,6 +3360,7 @@ function Evidence({
   const [aiRun, setAiRun] = useState(null);
   const visibleItems = evidenceItems.filter((item) => !filterType || item.evidence_type === filterType);
   const selectedItem = evidenceItems.find((item) => item.id === selectedEvidenceId) || visibleItems[0];
+  const localAiRun = normalizeStreamAiRun(aiRun || {}, "");
 
   async function saveEvidence(event) {
     event.preventDefault();
@@ -3180,7 +3533,11 @@ function Evidence({
         actions={<button disabled={operationBusy === "extract-evidence"} onClick={extractCandidates}>{operationBusy === "extract-evidence" ? "抽取中..." : "抽取候选素材"}</button>}
       />
 
-      <AiRunStatus run={aiRun} />
+      {aiRun && (
+        <div className="page-local-ai-surface">
+          <AiStreamingSurface run={localAiRun} busy={operationBusy === "extract-evidence"} processTranscript="" onRetry={extractCandidates} />
+        </div>
+      )}
       {operationBusy === "extract-evidence" && <AiSkeleton />}
 
       <div className="evidence-workspace">
@@ -3624,6 +3981,7 @@ function Strategy({
   const [busy, setBusy] = useState("");
   const [aiRun, setAiRun] = useState(null);
   const [streamText, setStreamText] = useState("");
+  const localAiRun = normalizeStreamAiRun(aiRun || {}, streamText);
   const latestReport = strategyReports[0];
   const [selectedJobId, setSelectedJobId] = useState(jobs.find((job) => job.status !== "archived")?.id || jobs[0]?.id || "");
   const [selectedVersionId, setSelectedVersionId] = useState(versions[0]?.id || "");
@@ -3786,7 +4144,13 @@ function Strategy({
       ) : (
         <div className="strategy-grid">
           {(aiRun || busy || streamText) && (
-            <section className="panel strategy-wide">
+            <section className="panel strategy-wide page-local-ai-surface">
+              <AiStreamingSurface
+                run={localAiRun}
+                busy={busy}
+                processTranscript={streamText}
+                onRetry={busy === "prep" ? runPrepPack : runStrategy}
+              />
               <AiRunStatus run={aiRun} />
               {busy && <AiSkeleton />}
               {streamText && (

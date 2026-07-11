@@ -95,11 +95,14 @@ class AiTaskType(str, Enum):
 
 
 class AiRunStage(str, Enum):
+    acknowledged = "acknowledged"
     queued = "queued"
     preparing_context = "preparing_context"
     cache_lookup = "cache_lookup"
     cache_hit = "cache_hit"
+    model_routing = "model_routing"
     calling_model = "calling_model"
+    streaming_or_generating = "streaming_or_generating"
     streaming = "streaming"
     validating_output = "validating_output"
     saving_result = "saving_result"
@@ -304,6 +307,8 @@ class AiTaskEvent(BaseModel):
     message: str = ""
     delta: Optional[str] = None
     progress: Optional[int] = Field(default=None, ge=0, le=100)
+    latency_ms: Optional[int] = Field(default=None, ge=0)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
@@ -321,6 +326,7 @@ class AiTask(BaseModel):
     schema_version: str = "v1"
     result_ref: Optional[str] = None
     result: Optional[Dict[str, Any]] = None
+    latency: Dict[str, Any] = Field(default_factory=dict)
     error_message: Optional[str] = None
     retry_of_task_id: Optional[str] = None
     retry_count: int = 0

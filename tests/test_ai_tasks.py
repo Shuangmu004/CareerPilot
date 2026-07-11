@@ -6,9 +6,12 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from backend.app.ai_engine import _env, _load_dotenv
+from backend.app.ai_cache import MemoryAiCache
 from backend.app.main import app, service
 from backend.app.redis_runtime import MemoryRedisRuntime, RedisRuntime, RedisRuntimeError
-from backend.app.schemas import AiTask, AiTaskEvent, AiTaskStatus, AiTaskType
+from backend.app.schemas import AiTask, AiTaskCreateIn, AiTaskEvent, AiTaskStatus, AiTaskType
+from backend.app.services import CareerPilotService
+from backend.app.store import JsonStore
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,6 +71,98 @@ def test_ai_task_api_create_list_detail_cancel_retry_and_result():
 
     result = client.get(f"/api/ai-tasks/{created['task_id']}/result")
     assert result.status_code == 404
+
+
+def test_ai_task_acknowledgement_event_includes_latency_metadata(tmp_path):
+    local_service = CareerPilotService(
+        JsonStore(tmp_path / "tasks.json"),
+        ai_config={"provider": "mock", "model": "mock-latency-v1", "output_mode": "strict"},
+        ai_cache=MemoryAiCache(enabled=True),
+    )
+    local_service.task_runtime = MemoryRedisRuntime(namespace="careerpilot:test", enabled=True)
+
+    created = local_service.create_ai_task(
+        AiTaskCreateIn(
+            task_type="job-analysis",
+            input_context={"job_id": "job-latency"},
+            summary="latency acknowledgement",
+        )
+    )
+
+    detail = local_service.get_ai_task_detail(created.task_id)
+    events = local_service.task_runtime.read_task_events(created.task_id)
+
+    assert detail is not None
+    assert detail.latency["stages"]["acknowledged_ms"] >= 0
+    assert detail.latency["first_event_ms"] >= 0
+    assert events[0]["data"]["stage"] == "acknowledged"
+    assert events[0]["data"]["latency_ms"] >= 0
+
+
+def test_ai_task_create_survives_noncritical_event_runtime_failure(tmp_path):
+    local_service = CareerPilotService(
+        JsonStore(tmp_path / "tasks-event-failure.json"),
+        ai_config={"provider": "mock", "model": "mock-latency-v1", "output_mode": "strict"},
+        ai_cache=MemoryAiCache(enabled=True),
+    )
+
+    class FailingEventRuntime(MemoryRedisRuntime):
+        def append_task_event(self, task_id, data):
+            raise RedisRuntimeError("TimeoutError")
+
+    local_service.task_runtime = FailingEventRuntime(namespace="careerpilot:test", enabled=True)
+
+    created = local_service.create_ai_task(
+        AiTaskCreateIn(
+            task_type="job-analysis",
+            input_context={"job_id": "job-event-failure"},
+            summary="event runtime failure should not fail create",
+        )
+    )
+
+    detail = local_service.get_ai_task_detail(created.task_id)
+    assert created.status == AiTaskStatus.queued
+    assert detail is not None
+    assert detail.status == AiTaskStatus.queued
+
+
+def test_ai_task_latency_stage_events_are_recorded_in_detail(tmp_path):
+    local_service = CareerPilotService(
+        JsonStore(tmp_path / "task-stages.json"),
+        ai_config={"provider": "mock", "model": "mock-latency-v1", "output_mode": "strict"},
+        ai_cache=MemoryAiCache(enabled=True),
+    )
+    local_service.task_runtime = MemoryRedisRuntime(namespace="careerpilot:test", enabled=True)
+    created = local_service.create_ai_task(AiTaskCreateIn(task_type="match-report", summary="stage timing"))
+
+    for stage in [
+        "preparing_context",
+        "cache_lookup",
+        "model_routing",
+        "calling_model",
+        "validating_output",
+        "saving_result",
+        "completed",
+    ]:
+        local_service.record_ai_task_stage(created.task_id, stage, message=f"{stage} done")
+
+    detail = local_service.get_ai_task_detail(created.task_id)
+    events = local_service.task_runtime.read_task_events(created.task_id)
+
+    assert detail is not None
+    for key in [
+        "preparing_context_ms",
+        "cache_lookup_ms",
+        "model_routing_ms",
+        "calling_model_ms",
+        "validating_output_ms",
+        "saving_result_ms",
+        "completed_ms",
+        "total_completion_ms",
+    ]:
+        assert detail.latency["stages"][key] >= 0
+    assert events[-1]["data"]["stage"] == "completed"
+    assert events[-1]["data"]["metadata"]["latency"]["stages"]["total_completion_ms"] >= 0
 
 
 def test_ai_task_api_dedupes_active_contexts():
